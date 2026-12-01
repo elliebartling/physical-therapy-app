@@ -25,6 +25,9 @@ public final class HealthRecorder {
     /// Saving to Health is turned on and Health is there to save to.
     public var isOn: Bool { preferences().isEnabled && store.isAvailable }
 
+    /// How the last save went.
+    public var lastStatus: HealthSaveStatus? { HealthSaveStatus.load(from: defaults) }
+
     /// Notes a session that reached Health another way: its workout session.
     public func noteSaved(at end: Date) {
         HealthSaveStatus(date: end, outcome: .saved).save(to: defaults)

@@ -18,7 +18,7 @@ public protocol WorkoutStore: Sendable {
     func save(_ sample: WorkoutSample) async throws
 }
 
-/// Saves workouts to Apple Health. Writes only; Mend never reads Health data.
+/// Saves workouts to Apple Health.
 public final class HealthKitWorkoutStore: WorkoutStore, @unchecked Sendable {
     // HKHealthStore is documented as thread-safe; nothing else is stored.
     private let store = HKHealthStore()
@@ -28,12 +28,23 @@ public final class HealthKitWorkoutStore: WorkoutStore, @unchecked Sendable {
     public var isAvailable: Bool { HKHealthStore.isHealthDataAvailable() }
 
     public func requestAccess() async throws -> Bool {
-        let workouts = HKObjectType.workoutType()
-        try await store.requestAuthorization(toShare: [workouts], read: [])
-        return store.authorizationStatus(for: workouts) == .sharingAuthorized
+        try await HealthAuthorization.request(from: store, sharing: true)
+        return HealthAuthorization.canSave(in: store)
     }
 
     public func save(_ sample: WorkoutSample) async throws {
+        try await HealthAuthorization.ensureCanSave(in: store)
+        do {
+            try await build(sample)
+        } catch let error as HKError where error.code == .errorAuthorizationDenied
+            || error.code == .errorAuthorizationNotDetermined {
+            // Health's answer can lag behind the person's: ask again, then try once more.
+            try await HealthAuthorization.request(from: store, sharing: true)
+            try await build(sample)
+        }
+    }
+
+    private func build(_ sample: WorkoutSample) async throws {
         let configuration = HKWorkoutConfiguration()
         configuration.activityType = sample.kind.activityType
         configuration.locationType = .indoor

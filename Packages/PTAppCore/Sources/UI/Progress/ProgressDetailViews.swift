@@ -347,7 +347,7 @@ struct SessionDetailView: View {
             case .saved: nil
             case .off: "Turn on Save sessions to Health in Settings › Apple Health first."
             case .nothingToSave: "Nothing to save: no exercises were done in Mend this time."
-            case .failed: "Health didn't take it. Settings › Apple Health says why."
+            case .failed(let reason): "Health didn't take it: \(reason)"
             }
         }
     }
