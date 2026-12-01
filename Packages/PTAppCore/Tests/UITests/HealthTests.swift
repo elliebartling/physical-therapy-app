@@ -248,8 +248,23 @@ final class HealthTests: XCTestCase {
         XCTAssertEqual(off, .off)
         let failed = await progress(recorder(FakeWorkoutStore(failure: NotAllowed()), enabled: true))
             .saveToHealth(sessionID: record.id)
-        XCTAssertEqual(failed, .failed)
+        XCTAssertEqual(failed, .failed("Not authorized"))
         XCTAssertNil(try sessionRepo.fetchAll().first?.savedToHealthAt)
+    }
+
+    // MARK: Permission
+
+    func test_eachPermissionRequest_asksForEverythingTurnedOn() {
+        let none = HealthPreferences()
+        XCTAssertTrue(HealthAuthorization.asks(sharing: true, reading: false, preferences: none) == (true, false))
+        XCTAssertTrue(HealthAuthorization.asks(sharing: false, reading: true, preferences: none) == (false, true))
+
+        let saving = HealthPreferences(isEnabled: true)
+        XCTAssertTrue(HealthAuthorization.asks(sharing: false, reading: true, preferences: saving) == (true, true),
+                      "turning on other workouts keeps asking to save")
+        let reading = HealthPreferences(readsWorkouts: true)
+        XCTAssertTrue(HealthAuthorization.asks(sharing: true, reading: false, preferences: reading) == (true, true),
+                      "turning on saving keeps asking to read")
     }
 
     // MARK: How the last save went

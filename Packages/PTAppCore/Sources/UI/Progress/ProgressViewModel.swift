@@ -310,8 +310,8 @@ public final class ProgressViewModel {
         case off
         /// Nothing was done that Health doesn't already have.
         case nothingToSave
-        /// Health didn't take it; Settings › Apple Health says why.
-        case failed
+        /// Health didn't take it, with Health's reason.
+        case failed(String)
     }
 
     /// Saves a past session to Apple Health, e.g. one from before saving was on, or one
@@ -321,7 +321,8 @@ public final class ProgressViewModel {
         guard let record = sessions.first(where: { $0.id == sessionID }),
               let timing = HealthWorkoutTiming.of(record, exercises: exercisesByID) else { return .nothingToSave }
         guard await health.record(start: timing.start, end: timing.end, wasLoggedLater: timing.wasLoggedLater) else {
-            return .failed
+            if case .failed(let reason) = health.lastStatus?.outcome { return .failed(reason) }
+            return .failed("Health didn't say why.")
         }
         // The session may have been deleted while Health was saving.
         guard sessions.contains(where: { $0.id == sessionID }) else { return .saved }

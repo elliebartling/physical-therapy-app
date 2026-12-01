@@ -27,12 +27,11 @@ public final class WorkoutSessionKeeper: NSObject, HKWorkoutSessionDelegate, @un
     /// Starts the workout session. Returns whether it's running.
     public func start(kind: HealthWorkoutKind) async -> Bool {
         guard HKHealthStore.isHealthDataAvailable() else { return false }
-        let workouts = HKObjectType.workoutType()
         do {
-            if store.authorizationStatus(for: workouts) == .notDetermined {
-                try await store.requestAuthorization(toShare: [workouts], read: [])
+            if !HealthAuthorization.canSave(in: store) {
+                try await HealthAuthorization.request(from: store, sharing: true)
             }
-            guard store.authorizationStatus(for: workouts) == .sharingAuthorized else { return false }
+            guard HealthAuthorization.canSave(in: store) else { return false }
 
             let configuration = HKWorkoutConfiguration()
             configuration.activityType = kind.activityType
