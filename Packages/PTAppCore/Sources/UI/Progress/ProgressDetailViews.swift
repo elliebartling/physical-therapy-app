@@ -278,12 +278,16 @@ struct VisitSummaryView: View {
     }
 }
 
-/// One session: what was done and skipped, and a way to delete it if it was logged by mistake.
+/// One session: what was done and skipped, a way to save it to Apple Health after the fact,
+/// and a way to delete it if it was logged by mistake.
 struct SessionDetailView: View {
     let viewModel: ProgressViewModel
     let sessionID: UUID
 
     @State private var confirmingDelete = false
+    @State private var confirmingHealthSave = false
+    @State private var savingToHealth = false
+    @State private var healthMessage: String?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -303,6 +307,9 @@ struct SessionDetailView: View {
                     if row.painLevel != nil || row.note != nil {
                         notes(row).padding(.top, 24)
                     }
+                    if row.savedToHealthAt != nil || row.healthWorkout != nil {
+                        health(row).padding(.top, 24)
+                    }
                     deleteButton.padding(.top, 32)
                 }
                 .padding(.horizontal, AppSpacing.screenPadding)
@@ -321,6 +328,70 @@ struct SessionDetailView: View {
         } message: {
             Text("It's removed from your history and streak. A copy already saved to Apple Health stays there.")
         }
+        .confirmationDialog("Save this session to Apple Health?", isPresented: $confirmingHealthSave,
+                            titleVisibility: .visible) {
+            Button("Save to Health") { saveToHealth() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("It's added as a workout. If it's already in Health, you'll have it twice.")
+        }
+    }
+
+    private func saveToHealth() {
+        savingToHealth = true
+        healthMessage = nil
+        Task {
+            let result = await viewModel.saveToHealth(sessionID: sessionID)
+            savingToHealth = false
+            healthMessage = switch result {
+            case .saved: nil
+            case .off: "Turn on Save sessions to Health in Settings › Apple Health first."
+            case .nothingToSave: "Nothing to save: no exercises were done in Mend this time."
+            case .failed: "Health didn't take it. Settings › Apple Health says why."
+            }
+        }
+    }
+
+    private func health(_ row: ProgressViewModel.SessionRow) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            InkRule()
+            SectionLabel("Apple Health").padding(.top, 10)
+            if let saved = row.savedToHealthAt {
+                Label("Saved \(saved.formatted(date: .abbreviated, time: .shortened))",
+                      systemImage: "checkmark.circle.fill")
+                    .font(AppFont.body(15))
+            } else if let workout = row.healthWorkout {
+                Text(Self.describe(workout))
+                    .font(AppFont.body(15))
+                    .foregroundStyle(AppColor.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    confirmingHealthSave = true
+                } label: {
+                    Label(savingToHealth ? "Saving…" : "Save to Apple Health", systemImage: "heart")
+                        .font(AppFont.display(16, weight: .semibold))
+                        .frame(minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .disabled(savingToHealth)
+            }
+            if let healthMessage {
+                Text(healthMessage)
+                    .font(AppFont.body(14))
+                    .foregroundStyle(AppColor.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    /// What Health would get, e.g. "9:02 – 9:24 AM, 22 minutes."
+    static func describe(_ workout: HealthWorkoutTiming) -> String {
+        let minutes = "\(workout.minutes) \(workout.minutes == 1 ? "minute" : "minutes")"
+        if workout.wasLoggedLater {
+            return "A \(minutes) workout, estimated from the exercises you logged, marked as entered by you."
+        }
+        let range = (workout.start..<workout.end).formatted(.interval.hour().minute())
+        return "\(range), \(minutes)."
     }
 
     private func summary(_ row: ProgressViewModel.SessionRow) -> String {
