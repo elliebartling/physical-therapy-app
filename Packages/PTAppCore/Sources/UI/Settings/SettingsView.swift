@@ -230,7 +230,9 @@ private struct HealthSettingsSection: View {
     private var footer: String {
         if let message = viewModel.healthMessage { return message }
         if viewModel.healthEnabled {
-            return "Each session you do or log is saved as a workout. Sessions you log later are marked as entered by you."
+            let about = "Each session you do or log is saved as a workout. Sessions you log later are marked as entered by you."
+            guard let last = viewModel.lastHealthSave else { return about }
+            return about + "\n\n" + last.summary()
         }
         return "Off. Nothing is saved to Health."
     }

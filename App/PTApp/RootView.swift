@@ -53,7 +53,10 @@ struct RootView: View {
                             skipping: DayProgress.skipping(on: .now, in: (try? sessionRepo.fetchAll()) ?? []),
                             transition: SessionTransition.resolve(routineSeconds: routine.transitionSeconds,
                                                                   appSeconds: SessionPreferences.transitionSeconds()),
-                            speech: SpeechService()
+                            speech: SpeechService(),
+                            // Keeps it going in the background, with a Live Activity.
+                            companion: LiveSessionCompanion(),
+                            accentHex: (AccentChoice(rawValue: accentRaw) ?? .signal).hex
                         ),
                         onComplete: { record in
                             finishedSession = record
