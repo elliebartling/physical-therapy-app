@@ -8,15 +8,24 @@ import SessionKit
 private actor FakeWorkoutStore: WorkoutStore {
     nonisolated let isAvailable: Bool
     private let grantsAccess: Bool
+    private let failure: (any Error)?
     private(set) var samples: [WorkoutSample] = []
 
-    init(isAvailable: Bool = true, grantsAccess: Bool = true) {
+    init(isAvailable: Bool = true, grantsAccess: Bool = true, failure: (any Error)? = nil) {
         self.isAvailable = isAvailable
         self.grantsAccess = grantsAccess
+        self.failure = failure
     }
 
     func requestAccess() async throws -> Bool { grantsAccess }
-    func save(_ sample: WorkoutSample) async throws { samples.append(sample) }
+    func save(_ sample: WorkoutSample) async throws {
+        if let failure { throw failure }
+        samples.append(sample)
+    }
+}
+
+private struct NotAllowed: LocalizedError {
+    var errorDescription: String? { "Not authorized" }
 }
 
 @MainActor
@@ -33,8 +42,10 @@ final class HealthTests: XCTestCase {
         sessionRepo = nil; container = nil
     }
 
-    private func recorder(_ store: FakeWorkoutStore, enabled: Bool, kind: HealthWorkoutKind = .recovery) -> HealthRecorder {
-        HealthRecorder(store: store, preferences: { HealthPreferences(isEnabled: enabled, kind: kind) })
+    private func recorder(_ store: FakeWorkoutStore, enabled: Bool, kind: HealthWorkoutKind = .recovery,
+                          defaults: UserDefaults? = nil) -> HealthRecorder {
+        HealthRecorder(store: store, preferences: { HealthPreferences(isEnabled: enabled, kind: kind) },
+                       defaults: defaults ?? freshDefaults())
     }
 
     private func knee() -> Routine {
@@ -154,6 +165,59 @@ final class HealthTests: XCTestCase {
         let defaults = UserDefaults(suiteName: name)!
         defaults.removePersistentDomain(forName: name)
         return defaults
+    }
+
+    // MARK: How the last save went
+
+    func test_aSavedSession_showsInSettingsAsLastSaved() async throws {
+        let defaults = freshDefaults()
+        let routine = Routine(name: "T", exercises: [
+            Exercise(name: "Plank", target: .timeSets(seconds: 1, sets: 1), restSeconds: 0, side: .both, order: 0)
+        ])
+        let vm = SessionViewModel(routine: routine, sessionRepo: sessionRepo, clock: TestClock(), audio: nil,
+                                  haptics: nil, health: recorder(FakeWorkoutStore(), enabled: true, defaults: defaults))
+        await vm.run()
+        await vm.healthSave?.value
+
+        let settings = SettingsViewModel(workoutStore: FakeWorkoutStore(), defaults: defaults)
+        let last = try XCTUnwrap(settings.lastHealthSave)
+        XCTAssertEqual(last.outcome, .saved)
+        XCTAssertTrue(last.summary().hasPrefix("Last saved today at "), last.summary())
+    }
+
+    func test_aFailedSave_saysWhyInSettings_andTheNextSaveClearsIt() async throws {
+        let defaults = freshDefaults()
+        let failing = recorder(FakeWorkoutStore(failure: NotAllowed()), enabled: true, defaults: defaults)
+        let end = Date.now
+        await failing.record(start: end.addingTimeInterval(-600), end: end, wasLoggedLater: false)
+
+        let failed = try XCTUnwrap(HealthSaveStatus.load(from: defaults))
+        XCTAssertEqual(failed.outcome, .failed("Not authorized"))
+        XCTAssertTrue(failed.summary().hasSuffix("didn't save to Health: Not authorized"), failed.summary())
+
+        let working = recorder(FakeWorkoutStore(), enabled: true, defaults: defaults)
+        await working.record(start: end.addingTimeInterval(-300), end: end.addingTimeInterval(60), wasLoggedLater: false)
+        XCTAssertEqual(HealthSaveStatus.load(from: defaults)?.outcome, .saved)
+    }
+
+    func test_withHealthOff_nothingIsNoted() async {
+        let defaults = freshDefaults()
+        let end = Date.now
+        await recorder(FakeWorkoutStore(), enabled: false, defaults: defaults)
+            .record(start: end.addingTimeInterval(-600), end: end, wasLoggedLater: false)
+        XCTAssertNil(HealthSaveStatus.load(from: defaults))
+    }
+
+    func test_lastSaveSummary_namesTheDay() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 15))!
+        func status(daysAgo: Int) -> HealthSaveStatus {
+            HealthSaveStatus(date: now.addingTimeInterval(Double(-daysAgo) * 86_400 - 3_600), outcome: .saved)
+        }
+        XCTAssertTrue(status(daysAgo: 0).summary(now: now, calendar: calendar).hasPrefix("Last saved today at"))
+        XCTAssertTrue(status(daysAgo: 1).summary(now: now, calendar: calendar).hasPrefix("Last saved yesterday at"))
+        XCTAssertTrue(status(daysAgo: 5).summary(now: now, calendar: calendar).hasPrefix("Last saved on "))
     }
 
     func test_health_isOffUntilTurnedOn() {

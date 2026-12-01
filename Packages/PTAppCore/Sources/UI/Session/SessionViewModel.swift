@@ -160,7 +160,9 @@ public final class SessionViewModel {
             try await engine.start()
         } catch {
             // Cancelled: the view went away mid-session. Don't leave the Live Activity behind.
-            if let companion { Task { await companion.finish(at: .now, saveWorkout: false) } }
+            // Ending early or an expired resume window already finished it, keeping the
+            // workout if wanted; finishing again here could throw that workout away.
+            if let companion, !isComplete { Task { await companion.finish(at: .now, saveWorkout: false) } }
             return
         }
         // Ending early or an expired resume window already saved this session as partial.
@@ -268,7 +270,12 @@ public final class SessionViewModel {
         let keepWorkout = didWork && HealthPreferences.load().isEnabled
         guard companion != nil || (health != nil && didWork) else { return }
         healthSave = Task {
-            if let companion, await companion.finish(at: endedAt, saveWorkout: keepWorkout) { return }
+            // The workout session saved the workout; otherwise (not running, not wanted, or
+            // its save failed) save one the ordinary way.
+            if let companion, await companion.finish(at: endedAt, saveWorkout: keepWorkout) {
+                health?.noteSaved(at: endedAt)
+                return
+            }
             guard didWork, let health else { return }
             await health.record(start: start, end: endedAt, wasLoggedLater: false)
         }

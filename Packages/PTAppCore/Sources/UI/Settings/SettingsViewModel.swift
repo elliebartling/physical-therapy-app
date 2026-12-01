@@ -15,6 +15,8 @@ public final class SettingsViewModel {
     public private(set) var healthEnabled: Bool
     /// Shown under the Health switch when turning it on didn't work.
     public private(set) var healthMessage: String?
+    /// How the last save to Health went, if one has been tried.
+    public var lastHealthSave: HealthSaveStatus? { HealthSaveStatus.load(from: defaults) }
     public var healthKind: HealthWorkoutKind {
         didSet { healthPreferences.save(to: defaults) }
     }
