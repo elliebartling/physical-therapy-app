@@ -60,6 +60,10 @@ public final class ProgressViewModel {
         public let items: [SessionItem]
         public let painLevel: Int?
         public let note: String?
+        /// When it was saved to Apple Health from here, if it was.
+        public let savedToHealthAt: Date?
+        /// What Health would get; nil when nothing was done that Health doesn't already have.
+        let healthWorkout: HealthWorkoutTiming?
         public var doneCount: Int { items.filter(\.isDone).count }
     }
 
@@ -185,16 +189,22 @@ public final class ProgressViewModel {
     private var allOtherWorkouts: [OtherWorkout] = []
     private var routines: [Routine] = []
     private var names: [UUID: String] = [:]
+    /// Every exercise in every routine, by id, for estimating a logged session's length.
+    private var exercisesByID: [UUID: Exercise] = [:]
     private var order: [UUID: Int] = [:]
     private var prescriptions: [UUID: String] = [:]
     /// Exercise id → lineage, so one exercise's history spans routine phases.
     private var lineage: [UUID: UUID] = [:]
 
+    private let health: HealthRecorder?
+
     public init(routineRepo: RoutineRepository, sessionRepo: SessionRepository,
                 defaults: UserDefaults = .standard, otherWorkouts: OtherWorkoutsSource? = OtherWorkoutsSource(),
+                health: HealthRecorder? = HealthRecorder(),
                 today: Date? = nil, calendar: Calendar = .current) {
         self.routineRepo = routineRepo
         self.sessionRepo = sessionRepo
+        self.health = health
         self.defaults = defaults
         self.otherWorkoutsSource = otherWorkouts
         self.fixedToday = today
@@ -291,6 +301,41 @@ public final class ProgressViewModel {
 
     public func dismissError() { errorMessage = nil }
 
+    /// Whether sessions can be saved to Apple Health right now.
+    public var savesToHealth: Bool { health?.isOn ?? false }
+
+    public enum HealthSaveResult: Equatable {
+        case saved
+        /// Saving to Health is off in Settings, or Health isn't on this device.
+        case off
+        /// Nothing was done that Health doesn't already have.
+        case nothingToSave
+        /// Health didn't take it; Settings › Apple Health says why.
+        case failed
+    }
+
+    /// Saves a past session to Apple Health, e.g. one from before saving was on, or one
+    /// whose save didn't go through, and remembers that it was saved.
+    public func saveToHealth(sessionID: UUID) async -> HealthSaveResult {
+        guard let health, health.isOn else { return .off }
+        guard let record = sessions.first(where: { $0.id == sessionID }),
+              let timing = HealthWorkoutTiming.of(record, exercises: exercisesByID) else { return .nothingToSave }
+        guard await health.record(start: timing.start, end: timing.end, wasLoggedLater: timing.wasLoggedLater) else {
+            return .failed
+        }
+        // The session may have been deleted while Health was saving.
+        guard sessions.contains(where: { $0.id == sessionID }) else { return .saved }
+        record.savedToHealthAt = .now
+        do {
+            try sessionRepo.saveChanges()
+        } catch {
+            logger.error("Remembering a Health save failed: \(String(describing: error), privacy: .public)")
+        }
+        build()
+        return .saved
+    }
+
+
     // MARK: Building
 
     private var firstSessionDate: Date? { sessions.map(\.startedAt).min() }
@@ -298,6 +343,7 @@ public final class ProgressViewModel {
     private func build() {
         // Names come from every routine, so sessions from a replaced routine still read well.
         let allExercises = routines.flatMap(\.exercises)
+        exercisesByID = Dictionary(allExercises.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         names = Dictionary(allExercises.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         order = Dictionary(allExercises.map { ($0.id, $0.order) }, uniquingKeysWith: { first, _ in first })
         lineage = Dictionary(allExercises.map { ($0.id, $0.lineageID) }, uniquingKeysWith: { first, _ in first })
@@ -511,7 +557,9 @@ public final class ProgressViewModel {
             }
         return SessionRow(id: session.id, date: session.startedAt,
                           isComplete: session.isComplete, minutes: ProgressStats.minutes(of: session), items: items,
-                          painLevel: session.painLevel, note: session.note)
+                          painLevel: session.painLevel, note: session.note,
+                          savedToHealthAt: session.savedToHealthAt,
+                          healthWorkout: HealthWorkoutTiming.of(session, exercises: exercisesByID))
     }
 
     // MARK: Visit summary

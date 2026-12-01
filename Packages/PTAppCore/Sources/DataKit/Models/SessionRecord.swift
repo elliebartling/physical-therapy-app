@@ -15,6 +15,9 @@ public final class SessionRecord {
     /// The Apple Health workout this session records, when another workout stood in
     /// for some exercises. Optional so older stores migrate as-is.
     public var coveringWorkoutID: UUID? = nil
+    /// When the person saved this session to Apple Health by hand, from its detail.
+    /// Optional so older stores migrate as-is.
+    public var savedToHealthAt: Date? = nil
 
     public init(
         id: UUID = UUID(),

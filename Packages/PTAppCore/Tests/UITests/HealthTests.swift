@@ -167,6 +167,91 @@ final class HealthTests: XCTestCase {
         return defaults
     }
 
+    // MARK: Saving a past session
+
+    func test_timing_guidedKeepsItsRealTimes_loggedIsEstimated_andCoveredIsLeftOut() throws {
+        let routine = knee()
+        let byID = Dictionary(uniqueKeysWithValues: routine.exercises.map { ($0.id, $0) })
+        let bridges = routine.orderedExercises[0], wallSit = routine.orderedExercises[1]
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        func done(_ exercise: Exercise, at date: Date, coveredBy: String? = nil) -> ExerciseRecord {
+            let record = ExerciseRecord(exerciseID: exercise.id, status: .completed, startedAt: date, completedAt: date)
+            record.coveredBy = coveredBy
+            return record
+        }
+
+        let guided = SessionRecord(routineID: routine.id, startedAt: start, completedAt: start.addingTimeInterval(1_320),
+                                   exerciseRecords: [done(bridges, at: start.addingTimeInterval(600))])
+        XCTAssertEqual(HealthWorkoutTiming.of(guided, exercises: byID),
+                       HealthWorkoutTiming(start: start, end: start.addingTimeInterval(1_320), wasLoggedLater: false))
+
+        let endedEarly = SessionRecord(routineID: routine.id, startedAt: start,
+                                       exerciseRecords: [done(bridges, at: start.addingTimeInterval(400))])
+        XCTAssertEqual(HealthWorkoutTiming.of(endedEarly, exercises: byID)?.end, start.addingTimeInterval(400),
+                       "ends with the last exercise done")
+
+        // Bridges: 3 × 10 reps at 3 s, plus two 30 s rests = 2.5 min, so 3.
+        let logged = SessionRecord(routineID: routine.id, startedAt: start, completedAt: start,
+                                   exerciseRecords: [done(bridges, at: start), done(wallSit, at: start, coveredBy: "YOGA")])
+        XCTAssertEqual(HealthWorkoutTiming.of(logged, exercises: byID),
+                       HealthWorkoutTiming(start: start.addingTimeInterval(-180), end: start, wasLoggedLater: true))
+
+        let allCovered = SessionRecord(routineID: routine.id, startedAt: start, completedAt: start,
+                                       exerciseRecords: [done(wallSit, at: start, coveredBy: "YOGA")])
+        XCTAssertNil(HealthWorkoutTiming.of(allCovered, exercises: byID), "that workout is already in Health")
+    }
+
+    func test_aPastSession_canBeSavedToHealth_andRemembersIt() async throws {
+        let routineRepo = RoutineRepository(context: container.mainContext)
+        let routine = knee()
+        try routineRepo.save(routine)
+        let start = Date.now.addingTimeInterval(-86_400)
+        let record = SessionRecord(routineID: routine.id, startedAt: start, completedAt: start.addingTimeInterval(900),
+                                   exerciseRecords: [ExerciseRecord(exerciseID: routine.orderedExercises[0].id,
+                                                                    status: .completed, startedAt: start,
+                                                                    completedAt: start.addingTimeInterval(900))])
+        try sessionRepo.insert(record)
+        let store = FakeWorkoutStore()
+        let vm = ProgressViewModel(routineRepo: routineRepo, sessionRepo: sessionRepo, defaults: freshDefaults(),
+                                   otherWorkouts: nil, health: recorder(store, enabled: true, kind: .yoga))
+        vm.refresh()
+        XCTAssertNil(vm.session(id: record.id)?.savedToHealthAt)
+        XCTAssertNotNil(vm.session(id: record.id)?.healthWorkout)
+
+        let result = await vm.saveToHealth(sessionID: record.id)
+
+        XCTAssertEqual(result, .saved)
+        let samples = await store.samples
+        XCTAssertEqual(samples, [WorkoutSample(kind: .yoga, start: start, end: start.addingTimeInterval(900),
+                                               wasLoggedLater: false)])
+        XCTAssertNotNil(vm.session(id: record.id)?.savedToHealthAt)
+        XCTAssertNotNil(try sessionRepo.fetchAll().first?.savedToHealthAt, "kept across launches")
+    }
+
+    func test_savingAPastSession_withHealthOff_orFailing_saysSo() async throws {
+        let routineRepo = RoutineRepository(context: container.mainContext)
+        let routine = knee()
+        try routineRepo.save(routine)
+        let start = Date.now.addingTimeInterval(-3_600)
+        let record = SessionRecord(routineID: routine.id, startedAt: start, completedAt: start.addingTimeInterval(600),
+                                   exerciseRecords: [ExerciseRecord(exerciseID: routine.orderedExercises[0].id,
+                                                                    status: .completed, startedAt: start)])
+        try sessionRepo.insert(record)
+        func progress(_ health: HealthRecorder) -> ProgressViewModel {
+            let vm = ProgressViewModel(routineRepo: routineRepo, sessionRepo: sessionRepo, defaults: freshDefaults(),
+                                       otherWorkouts: nil, health: health)
+            vm.refresh()
+            return vm
+        }
+
+        let off = await progress(recorder(FakeWorkoutStore(), enabled: false)).saveToHealth(sessionID: record.id)
+        XCTAssertEqual(off, .off)
+        let failed = await progress(recorder(FakeWorkoutStore(failure: NotAllowed()), enabled: true))
+            .saveToHealth(sessionID: record.id)
+        XCTAssertEqual(failed, .failed)
+        XCTAssertNil(try sessionRepo.fetchAll().first?.savedToHealthAt)
+    }
+
     // MARK: How the last save went
 
     func test_aSavedSession_showsInSettingsAsLastSaved() async throws {

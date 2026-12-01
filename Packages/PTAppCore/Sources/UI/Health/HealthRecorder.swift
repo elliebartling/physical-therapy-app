@@ -22,21 +22,28 @@ public final class HealthRecorder {
         self.defaults = defaults
     }
 
+    /// Saving to Health is turned on and Health is there to save to.
+    public var isOn: Bool { preferences().isEnabled && store.isAvailable }
+
     /// Notes a session that reached Health another way: its workout session.
     public func noteSaved(at end: Date) {
         HealthSaveStatus(date: end, outcome: .saved).save(to: defaults)
     }
 
-    public func record(start: Date, end: Date, wasLoggedLater: Bool) async {
+    /// Saves one workout. Returns whether it reached Health.
+    @discardableResult
+    public func record(start: Date, end: Date, wasLoggedLater: Bool) async -> Bool {
         let prefs = preferences()
-        guard prefs.isEnabled, store.isAvailable, end > start else { return }
+        guard prefs.isEnabled, store.isAvailable, end > start else { return false }
         let sample = WorkoutSample(kind: prefs.kind, start: start, end: end, wasLoggedLater: wasLoggedLater)
         do {
             try await store.save(sample)
             HealthSaveStatus(date: end, outcome: .saved).save(to: defaults)
+            return true
         } catch {
             logger.error("Saving a workout to Health failed: \(String(describing: error), privacy: .public)")
             HealthSaveStatus(date: end, outcome: .failed(error.localizedDescription)).save(to: defaults)
+            return false
         }
     }
 }
