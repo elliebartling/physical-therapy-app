@@ -52,9 +52,6 @@ public struct SessionView: View {
                 .padding(.horizontal, AppSpacing.screenPadding)
                 .padding(.bottom, AppSpacing.s(1))
             }
-            .onChange(of: reading.remaining) { previous, remaining in
-                viewModel.timerTicked(from: previous, to: remaining)
-            }
         }
         .foregroundStyle(AppColor.ink)
         .opacity(viewModel.isComplete ? 0 : 1)
@@ -131,7 +128,7 @@ public struct SessionView: View {
                     .lineLimit(2)
                     .minimumScaleFactor(0.6)
             } else {
-                Text(viewModel.isResting ? "Rest" : viewModel.currentExerciseName)
+                Text(title)
                     .font(AppFont.display(56, weight: .bold))
                     .tracking(-2.6)
                     .lineLimit(2)
@@ -164,6 +161,12 @@ public struct SessionView: View {
         }
     }
 
+    private var title: String {
+        if viewModel.isResting { return "Rest" }
+        if case .switchSides = viewModel.display { return "Switch sides" }
+        return viewModel.currentExerciseName
+    }
+
     private var showsFigure: Bool {
         Self.showsFigure(art: viewModel.currentArt, isResting: viewModel.isResting,
                          isTransitioning: viewModel.isTransitioning,
@@ -175,7 +178,8 @@ public struct SessionView: View {
     /// sizes. `isAccessibilitySize` is deliberately coarse: it also drops the figure on
     /// large phones with room to spare, which is cheaper and safer than measuring space.
     /// It also goes while getting ready for the next exercise: the title then names a
-    /// different exercise, and `currentArt` is still the one just finished.
+    /// different exercise, and `currentArt` is still the one just finished. Get ready and
+    /// Switch sides keep the current exercise, so the picture stays truthful there.
     static func showsFigure(art: ArtChoice, isResting: Bool, isTransitioning: Bool = false,
                             dynamicTypeSize: DynamicTypeSize) -> Bool {
         guard case .library = art else { return false }
@@ -183,6 +187,13 @@ public struct SessionView: View {
     }
 
     private var metaLine: String {
+        if case .switchSides = viewModel.display {
+            let side = viewModel.currentSide == .left ? "LEFT" : "RIGHT"
+            return viewModel.isPaused ? "\(side) SIDE NEXT — PAUSED" : "\(side) SIDE NEXT"
+        }
+        if case .getReady = viewModel.display {
+            return viewModel.isPaused ? "GET READY — PAUSED" : "GET READY"
+        }
         if let upNext = viewModel.upNext, viewModel.isTransitioning {
             var parts = [upNext.prescription.uppercased()]
             if upNext.isOptional { parts.append("OPTIONAL") }
@@ -268,22 +279,16 @@ struct TimerReading: Equatable {
 
     init(display: SessionViewModel.Display, startedAt: Date, now: Date) {
         self.display = display
-        switch display {
-        case .hold(let seconds), .rest(let seconds):
+        if let seconds = display.countdownSeconds {
             let left = max(0, Double(seconds) - now.timeIntervalSince(startedAt))
             total = seconds
             remaining = Int(left.rounded(.up))
             fraction = seconds > 0 ? left / Double(seconds) : 0
-        case .reps(let count):
+        } else if case .reps(let count) = display {
             total = count
             remaining = count
             fraction = 0
-        case .transition(let seconds?):
-            let left = max(0, Double(seconds) - now.timeIntervalSince(startedAt))
-            total = seconds
-            remaining = Int(left.rounded(.up))
-            fraction = seconds > 0 ? left / Double(seconds) : 0
-        case .transition(nil), .starting:
+        } else {
             total = 0
             remaining = 0
             fraction = 0
@@ -346,7 +351,8 @@ private struct BigReading: View {
     private var suffix: String? {
         switch reading.display {
         case .hold, .rest: return "OF \(reading.total)"
-        case .transition: return "GET READY"
+        case .transition, .getReady: return "GET READY"
+        case .switchSides: return "SWITCH SIDES"
         case .reps, .starting: return nil
         }
     }
@@ -357,6 +363,8 @@ private struct BigReading: View {
         case .rest: return "Rest, \(reading.remaining) seconds left"
         case .transition(let seconds?): return "Next exercise in \(min(reading.remaining, seconds)) seconds"
         case .transition(nil): return ""
+        case .getReady: return "Starting in \(reading.remaining)"
+        case .switchSides: return "Switch sides, \(reading.remaining) seconds"
         case .reps(let count): return "\(count) reps"
         case .starting: return ""
         }

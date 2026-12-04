@@ -49,8 +49,8 @@ public final class LiveSessionCompanion {
     }
 
     /// Ends the Live Activity and the workout session. `saveWorkout` keeps the workout in
-    /// Health; otherwise it's thrown away. Returns whether the workout session handled
-    /// Health, so the caller doesn't save a second workout.
+    /// Health; otherwise it's thrown away. Returns whether the workout was saved, so the
+    /// caller saves one itself only when it wasn't.
     @discardableResult
     public func finish(at end: Date, saveWorkout: Bool) async -> Bool {
         LiveSessionCommands.shared.handler = nil
@@ -60,8 +60,7 @@ public final class LiveSessionCompanion {
         }
         guard runsInBackground else { return false }
         runsInBackground = false
-        await keeper.end(at: end, save: saveWorkout)
-        return true
+        return await keeper.end(at: end, save: saveWorkout)
     }
 
     private nonisolated static func push(_ state: SessionActivityAttributes.ContentState, to id: String) async {

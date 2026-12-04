@@ -23,7 +23,7 @@ public final class HealthKitWorkoutReader: WorkoutReader, @unchecked Sendable {
     public var isAvailable: Bool { HKHealthStore.isHealthDataAvailable() }
 
     public func requestReadAccess() async throws {
-        try await store.requestAuthorization(toShare: [], read: [HKObjectType.workoutType()])
+        try await HealthAuthorization.request(from: store, reading: true)
     }
 
     public func workouts(from start: Date, to end: Date) async throws -> [OtherWorkout] {
