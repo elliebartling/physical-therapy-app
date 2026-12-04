@@ -16,6 +16,20 @@ public final class SessionViewModel {
         case rest(seconds: Int)
         /// Getting into position for the next exercise: a countdown, or nil to wait for a tap.
         case transition(seconds: Int?)
+        /// A short count-in before a hold: 3, 2, 1.
+        case getReady(seconds: Int)
+        /// Changing sides before the next side's hold.
+        case switchSides(seconds: Int)
+
+        /// Seconds this display counts down from, if it counts down.
+        var countdownSeconds: Int? {
+            switch self {
+            case .hold(let seconds), .rest(let seconds), .getReady(let seconds), .switchSides(let seconds):
+                seconds
+            case .transition(let seconds): seconds
+            case .reps, .starting: nil
+            }
+        }
     }
 
     /// The exercise coming up, shown during a transition.
@@ -33,6 +47,16 @@ public final class SessionViewModel {
     private let health: HealthRecorder?
     private let ratingTiming: RatingTiming
     private let countdownHaptics: Bool
+    /// Says 3, 2, 1 over the last seconds of every countdown.
+    private let countdownVoice: Bool
+    private let clock: Clock
+    /// Plays the 3, 2, 1 of the current countdown. Runs on its own rather than off the
+    /// screen's timer, so it carries on while the session runs in the background.
+    @ObservationIgnored private var countdownTask: Task<Void, Never>?
+    /// Seconds left on the current countdown when `countdownTask` started.
+    @ObservationIgnored private var countdownLeft: Double = 0
+    /// When `countdownTask` started, by the session's clock.
+    @ObservationIgnored private var countdownSince: Date?
     private let speech: SpeechService?
     private let announcesNext: Bool
     /// The workout session and Live Activity that keep the session going outside the app.
@@ -83,7 +107,10 @@ public final class SessionViewModel {
                 ratingTiming: RatingTiming = .load(),
                 skipping: Set<UUID> = [],
                 countdownHaptics: Bool = SessionPreferences.countdownHaptics(),
+                countdownVoice: Bool = false,
                 transition: SessionTransition = .none,
+                sideSwitchSeconds: Int = 0,
+                countInSeconds: Int = 0,
                 speech: SpeechService? = nil,
                 announcesNext: Bool = SessionPreferences.announcesNext(),
                 companion: LiveSessionCompanion? = nil,
@@ -95,7 +122,10 @@ public final class SessionViewModel {
         self.announcesNext = announcesNext
         self.alreadyDone = skipping
         self.countdownHaptics = countdownHaptics
-        self.engine = SessionEngine(routine: routine, clock: clock, skipping: skipping, transition: transition)
+        self.countdownVoice = countdownVoice
+        self.clock = clock
+        self.engine = SessionEngine(routine: routine, clock: clock, skipping: skipping, transition: transition,
+                                    sideSwitchSeconds: sideSwitchSeconds, countInSeconds: countInSeconds)
         self.sessionRepo = sessionRepo
         self.audio = audio
         self.haptics = haptics
@@ -198,22 +228,6 @@ public final class SessionViewModel {
         saveToHealth(endedAt: finishedAt, finished: true)
     }
 
-    /// A light tap on each of the last three seconds of a hold or rest.
-    public func timerTicked(from previous: Int, to remaining: Int) {
-        guard countdownHaptics,
-              Self.isCountdownTick(display: display, isPaused: isPaused, from: previous, to: remaining) else { return }
-        haptics?.fire(.lightTick)
-    }
-
-    static func isCountdownTick(display: Display, isPaused: Bool, from previous: Int, to remaining: Int) -> Bool {
-        guard !isPaused, remaining < previous, (1...3).contains(remaining) else { return false }
-        switch display {
-        case .hold, .rest: return true
-        case .transition(let seconds): return seconds != nil
-        case .reps, .starting: return false
-        }
-    }
-
     /// The session's record, for the summary once it's complete.
     public var record: SessionRecord { sessionRecord }
 
@@ -305,11 +319,7 @@ public final class SessionViewModel {
 
     static func liveState(display: Display, isPaused: Bool, startedAt: Date, pausedAt: Date?,
                           title: String, detail: String, progress: Double) -> SessionActivityAttributes.ContentState {
-        let seconds: Int? = switch display {
-        case .hold(let seconds), .rest(let seconds): seconds
-        case .transition(let seconds): seconds
-        case .reps, .starting: nil
-        }
+        let seconds = display.countdownSeconds
         var endsAt: Date?
         var remaining: Int?
         if let seconds {
@@ -328,6 +338,8 @@ public final class SessionViewModel {
 
     private var liveTitle: String {
         if isTransitioning, let upNext { return "Up next: \(upNext.name)" }
+        if case .switchSides = display { return "Switch sides" }
+        if case .getReady = display { return "Get ready: \(currentExerciseName)" }
         if isResting { return "Rest" }
         if display == .starting { return routine.name }
         return currentExerciseName
@@ -337,6 +349,8 @@ public final class SessionViewModel {
         if isTransitioning, let upNext { return upNext.prescription + (upNext.isOptional ? " — OPTIONAL" : "") }
         if isResting { return "NEXT — SET \(currentSet + 1)/\(totalSets)" }
         if display == .starting { return "STARTING" }
+        if case .switchSides = display { return "\(currentSide == .left ? "LEFT" : "RIGHT") SIDE NEXT" }
+        if case .getReady = display { return "GET READY" }
         var parts = ["SET \(currentSet)/\(totalSets)"]
         switch currentSide {
         case .left: parts.append("LEFT SIDE")
@@ -381,6 +395,14 @@ public final class SessionViewModel {
         case .sideSwitch(let side):
             currentSide = side
             haptics?.fire(.lightTick)
+        case let .switchSides(side, seconds):
+            currentSide = side
+            show(.switchSides(seconds: seconds))
+            // Too short a pause leaves no room to say it before the count.
+            if announcesNext, seconds > 3 { speech?.speak("Switch sides") }
+            haptics?.fire(.mediumTick)
+        case .getReady(let seconds):
+            show(.getReady(seconds: seconds))
         case .exerciseCompleted(let id):
             audio?.play(.exerciseDone)
             haptics?.fire(.success)
@@ -409,16 +431,66 @@ public final class SessionViewModel {
         case .paused:
             isPaused = true
             pausedAt = .now
+            stopCountdown()
         case .resumed:
             isPaused = false
             // Shift the start by the pause so the timer carries on from where it stopped.
             if let pausedAt { displayStartedAt += Date.now.timeIntervalSince(pausedAt) }
             pausedAt = nil
+            if display.countdownSeconds != nil { startCountdown(seconds: countdownLeft) }
         }
     }
 
     private func show(_ newDisplay: Display) {
         display = newDisplay
         displayStartedAt = .now
+        countdownTask?.cancel()
+        countdownTask = nil
+        if let seconds = newDisplay.countdownSeconds { startCountdown(seconds: Double(seconds)) }
+    }
+
+    // MARK: 3, 2, 1
+
+    /// Taps and says 3, 2, 1 as the last seconds of a countdown run out.
+    private func startCountdown(seconds: Double) {
+        countdownTask?.cancel()
+        countdownLeft = seconds
+        countdownSince = clock.now
+        guard countdownHaptics || countdownVoice else { return }
+        let clock = self.clock
+        countdownTask = Task { [weak self] in
+            var left = seconds
+            for count in Self.countdownNumbers where Double(count) <= left {
+                do {
+                    try await clock.sleep(seconds: left - Double(count))
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled else { return }
+                left = Double(count)
+                self?.countdownCue(count)
+            }
+        }
+    }
+
+    /// Stops the count while paused, remembering how much was left.
+    private func stopCountdown() {
+        countdownTask?.cancel()
+        countdownTask = nil
+        if let since = countdownSince {
+            countdownLeft = max(0, countdownLeft - clock.now.timeIntervalSince(since))
+        }
+        countdownSince = nil
+    }
+
+    static let countdownNumbers = [3, 2, 1]
+
+    /// What was counted, newest last; for tests.
+    @ObservationIgnored private(set) var countedOut: [Int] = []
+
+    private func countdownCue(_ count: Int) {
+        countedOut.append(count)
+        if countdownHaptics { haptics?.fire(.lightTick) }
+        if countdownVoice { speech?.speak("\(count)", interrupting: false) }
     }
 }

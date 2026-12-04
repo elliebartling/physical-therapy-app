@@ -130,16 +130,72 @@ final class SessionFlowTests: XCTestCase {
                        "a new sheet keeps what the person marked")
     }
 
-    // MARK: Countdown haptics
+    // MARK: 3, 2, 1
 
-    func test_countdownTicks_onTheLastThreeSecondsOfAHoldOrRest() {
-        let hold = SessionViewModel.Display.hold(seconds: 30)
-        XCTAssertTrue(SessionViewModel.isCountdownTick(display: hold, isPaused: false, from: 4, to: 3))
-        XCTAssertTrue(SessionViewModel.isCountdownTick(display: .rest(seconds: 20), isPaused: false, from: 2, to: 1))
-        XCTAssertFalse(SessionViewModel.isCountdownTick(display: hold, isPaused: false, from: 5, to: 4))
-        XCTAssertFalse(SessionViewModel.isCountdownTick(display: hold, isPaused: false, from: 1, to: 0), "the end has its own")
-        XCTAssertFalse(SessionViewModel.isCountdownTick(display: hold, isPaused: true, from: 3, to: 2))
-        XCTAssertFalse(SessionViewModel.isCountdownTick(display: .reps(10), isPaused: false, from: 3, to: 2))
+    private func settle() async throws { try await Task.sleep(nanoseconds: 30_000_000) }
+
+    private func plankSession(clock: ManualClock, seconds: Int = 10) -> SessionViewModel {
+        let plank = Routine(name: "Core", exercises: [
+            Exercise(name: "Plank", target: .timeSets(seconds: seconds, sets: 1), restSeconds: 0, side: .both, order: 0),
+        ])
+        return SessionViewModel(routine: plank, sessionRepo: sessionRepo, clock: clock, audio: nil, haptics: nil,
+                                health: nil, countdownHaptics: true, countdownVoice: false, countInSeconds: 3)
+    }
+
+    func test_aHold_isCountedIn_andCountedOut_withThreeTwoOne() async throws {
+        let clock = ManualClock()
+        let vm = plankSession(clock: clock)
+        let run = Task { await vm.run() }
+        try await settle()
+        XCTAssertEqual(vm.display, .getReady(seconds: 3))
+        XCTAssertEqual(vm.countedOut, [3], "the count-in starts on 3")
+
+        for _ in 0..<2 { clock.advance(by: 1); try await settle() }
+        XCTAssertEqual(vm.countedOut, [3, 2, 1])
+
+        clock.advance(by: 1); try await settle()
+        XCTAssertEqual(vm.display, .hold(seconds: 10))
+        clock.advance(by: 6); try await settle()
+        XCTAssertEqual(vm.countedOut, [3, 2, 1], "nothing until the last three seconds")
+        for _ in 0..<3 { clock.advance(by: 1); try await settle() }
+        XCTAssertEqual(vm.countedOut, [3, 2, 1, 3, 2, 1])
+
+        clock.advance(by: 1); try await settle()
+        await run.value
+    }
+
+    func test_pausing_stopsTheCount_andResumingCarriesOnFromWhereItWas() async throws {
+        let clock = ManualClock()
+        let vm = plankSession(clock: clock)
+        let run = Task { await vm.run() }
+        try await settle()
+        for _ in 0..<3 { clock.advance(by: 1); try await settle() }  // through the count-in
+        XCTAssertEqual(vm.display, .hold(seconds: 10))
+        clock.advance(by: 5); try await settle()                    // 5 seconds left
+
+        vm.pause(); try await settle()
+        clock.advance(by: 30); try await settle()
+        XCTAssertEqual(vm.countedOut, [3, 2, 1], "nothing counts while paused")
+
+        vm.resume(); try await settle()
+        clock.advance(by: 2); try await settle()
+        XCTAssertEqual(vm.countedOut, [3, 2, 1, 3])
+
+        for _ in 0..<3 { clock.advance(by: 1); try await settle() }
+        await run.value
+    }
+
+    func test_countingOutLoud_andTheSideSwitchPause_haveDefaults() {
+        let name = "SessionFlowTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        XCTAssertTrue(SessionPreferences.countdownVoice(in: defaults))
+        XCTAssertEqual(SessionPreferences.sideSwitchSeconds(in: defaults), 5)
+        defaults.set(false, forKey: SessionPreferences.countdownVoiceKey)
+        defaults.set(0, forKey: SessionPreferences.sideSwitchSecondsKey)
+        XCTAssertFalse(SessionPreferences.countdownVoice(in: defaults))
+        XCTAssertEqual(SessionPreferences.sideSwitchSeconds(in: defaults), 0)
+        XCTAssertEqual(SessionPreferences.sideSwitchTitle(for: 0), "No pause")
     }
 
     func test_countdownHaptics_areOnUntilTurnedOff() {
