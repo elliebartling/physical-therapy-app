@@ -65,7 +65,8 @@ final class SessionEngineCountdownTests: XCTestCase {
     func test_withNoSideSwitchOrCountIn_holdsFollowStraightOn() async throws {
         let sidePlank = Exercise(name: "Side plank", target: .timeSets(seconds: 20, sets: 1),
                                  restSeconds: 0, side: .alternating, order: 0)
-        XCTAssertEqual(timed(try await events([sidePlank], sideSwitch: 0, countIn: 0)), ["hold left", "hold right"])
+        let steps = timed(try await events([sidePlank], sideSwitch: 0, countIn: 0))
+        XCTAssertEqual(steps, ["hold left", "hold right"])
     }
 
     func test_skippingTheCountIn_startsTheHold() async throws {
