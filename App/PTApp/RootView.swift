@@ -51,8 +51,11 @@ struct RootView: View {
                             routine: routine, sessionRepo: sessionRepo,
                             // Carries on from what's already done or covered today.
                             skipping: DayProgress.skipping(on: .now, in: (try? sessionRepo.fetchAll()) ?? []),
+                            countdownVoice: SessionPreferences.countdownVoice(),
                             transition: SessionTransition.resolve(routineSeconds: routine.transitionSeconds,
                                                                   appSeconds: SessionPreferences.transitionSeconds()),
+                            sideSwitchSeconds: SessionPreferences.sideSwitchSeconds(),
+                            countInSeconds: SessionPreferences.countInSeconds,
                             speech: SpeechService(),
                             // Keeps it going in the background, with a Live Activity.
                             companion: LiveSessionCompanion(),

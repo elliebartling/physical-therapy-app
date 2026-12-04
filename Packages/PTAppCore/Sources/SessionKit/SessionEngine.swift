@@ -9,6 +9,13 @@ public final class SessionEngine {
     private let skipping: Set<UUID>
     /// What happens between exercises.
     private let transition: SessionTransition
+    /// Seconds to change sides before the second side of a timed hold; 0 goes straight on.
+    private let sideSwitchSeconds: Int
+    /// Seconds of count-in before a timed hold, unless a rest, side switch or timed
+    /// transition has just counted down to it; 0 for none.
+    private let countInSeconds: Int
+    /// The step just finished counted down to what comes next, so a hold needs no count-in.
+    private var countedDown = false
     private var exercises: [Exercise] {
         routine.exercises.filter { !skipping.contains($0.id) }.sorted { $0.order < $1.order }
     }
@@ -33,11 +40,13 @@ public final class SessionEngine {
     private var skippingExercise = false
 
     public init(routine: Routine, clock: Clock = SystemClock(), skipping: Set<UUID> = [],
-                transition: SessionTransition = .none) {
+                transition: SessionTransition = .none, sideSwitchSeconds: Int = 0, countInSeconds: Int = 0) {
         self.routine = routine
         self.clock = clock
         self.skipping = skipping
         self.transition = transition
+        self.sideSwitchSeconds = max(0, sideSwitchSeconds)
+        self.countInSeconds = max(0, countInSeconds)
         var cont: AsyncStream<PhaseEvent>.Continuation!
         self.events = AsyncStream { cont = $0 }
         self.continuation = cont
@@ -99,6 +108,7 @@ public final class SessionEngine {
         case .timed(let seconds):
             continuation.yield(.transition(nextExerciseID: next.id, seconds: seconds))
             try await timedWait(seconds: Double(seconds))
+            countedDown = true
         case .manual:
             continuation.yield(.transition(nextExerciseID: next.id, seconds: nil))
             await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
@@ -166,16 +176,34 @@ public final class SessionEngine {
     }
 
     /// An alternating exercise does each set on the left and then the right, so "3 sets"
-    /// means three per side; rest comes between full sets.
+    /// means three per side; rest comes between full sets. A timed hold gets a pause to
+    /// change sides before its second side, and a count-in when nothing counted down to it.
     private func runExercise(_ exercise: Exercise) async throws {
         let totalSets = exercise.target.totalSets
         let sides: [Side] = exercise.side == .alternating ? [.left, .right] : [exercise.side]
+        let isTimed = if case .timeSets = exercise.target { true } else { false }
         for setIndex in 0..<totalSets {
             currentSetIndex = setIndex
             for (sideIndex, side) in sides.enumerated() {
                 await Task.yield()
                 await awaitIfPaused()
                 if skippingExercise { return }
+                if isTimed, sideIndex > 0, sideSwitchSeconds > 0 {
+                    continuation.yield(.switchSides(to: side, seconds: sideSwitchSeconds))
+                    try await timedWait(seconds: Double(sideSwitchSeconds))
+                    countedDown = true
+                    await Task.yield()
+                    await awaitIfPaused()
+                    if skippingExercise { return }
+                }
+                if isTimed, !countedDown, countInSeconds > 0 {
+                    continuation.yield(.getReady(seconds: countInSeconds))
+                    try await timedWait(seconds: Double(countInSeconds))
+                    await Task.yield()
+                    await awaitIfPaused()
+                    if skippingExercise { return }
+                }
+                countedDown = false
                 continuation.yield(.setStarted(setIndex: setIndex, totalSets: totalSets, side: side))
                 if sideIndex > 0 {
                     continuation.yield(.sideSwitch(to: side))
@@ -199,6 +227,7 @@ public final class SessionEngine {
             if !isLastSet, exercise.restSeconds > 0 {
                 continuation.yield(.rest(seconds: exercise.restSeconds))
                 try await timedWait(seconds: Double(exercise.restSeconds))
+                countedDown = true
             }
         }
     }

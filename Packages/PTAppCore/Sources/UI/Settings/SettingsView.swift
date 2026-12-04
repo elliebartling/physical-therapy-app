@@ -14,6 +14,9 @@ public struct SettingsView: View {
     @AppStorage(SessionPreferences.countdownHapticsKey) private var countdownHaptics = true
     @AppStorage(SessionPreferences.transitionSecondsKey) private var transitionSeconds = SessionPreferences.defaultTransitionSeconds
     @AppStorage(SessionPreferences.announceNextKey) private var announceNext = true
+    @AppStorage(SessionPreferences.countdownVoiceKey) private var countdownVoice = true
+    @AppStorage(SessionPreferences.sideSwitchSecondsKey) private var sideSwitchSeconds =
+        SessionPreferences.defaultSideSwitchSeconds
     @AppStorage(SessionPreferences.backgroundKey) private var keepsRunningInBackground = true
 
     private var accent: AccentChoice { AccentChoice(rawValue: accentRaw) ?? .signal }
@@ -70,13 +73,19 @@ public struct SettingsView: View {
                             Text(SessionTransition.title(for: seconds)).tag(seconds)
                         }
                     }
+                    Picker("Between sides", selection: $sideSwitchSeconds) {
+                        ForEach(SessionPreferences.sideSwitchChoices, id: \.self) { seconds in
+                            Text(SessionPreferences.sideSwitchTitle(for: seconds)).tag(seconds)
+                        }
+                    }
                     Toggle("Say what's next", isOn: $announceNext)
+                    Toggle("Count down out loud", isOn: $countdownVoice)
                     Toggle("Countdown haptics", isOn: $countdownHaptics)
                     Toggle("Keep going in the background", isOn: $keepsRunningInBackground)
                 } header: {
                     Text("Session")
                 } footer: {
-                    Text("A pause to get into position, with what's next on screen and read aloud. A routine can set its own pause when you edit it. Countdown haptics tap on each of the last three seconds of a hold, rest or pause. Keep going in the background runs each session as an Apple Health workout, so the timer carries on when you switch apps, with a Live Activity on the Lock Screen; the workout is only kept in Health if you save sessions there.")
+                    Text("A pause to get into position, with what's next on screen and read aloud. A routine can set its own pause when you edit it. Between sides is a pause to change sides in a hold done on each side. Each countdown ends with 3, 2, 1, said aloud and tapped, and a hold nothing counted down to starts with one. Keep going in the background runs each session as an Apple Health workout, so the timer carries on when you switch apps, with a Live Activity on the Lock Screen; the workout is only kept in Health if you save sessions there.")
                 }
 
                 HealthSettingsSection(viewModel: viewModel)

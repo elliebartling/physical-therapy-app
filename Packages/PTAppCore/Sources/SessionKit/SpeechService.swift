@@ -7,9 +7,10 @@ public final class SpeechService {
 
     public init() {}
 
-    /// Says `text`, cutting off anything still being said.
-    public func speak(_ text: String) {
-        synthesizer.stopSpeaking(at: .immediate)
+    /// Says `text`, cutting off anything still being said, or after it when `interrupting`
+    /// is false (a countdown number shouldn't cut off what's next).
+    public func speak(_ text: String, interrupting: Bool = true) {
+        if interrupting { synthesizer.stopSpeaking(at: .immediate) }
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = AVSpeechSynthesisVoice(language: AVSpeechSynthesisVoice.currentLanguageCode())
         synthesizer.speak(utterance)
